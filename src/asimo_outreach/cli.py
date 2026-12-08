@@ -25,6 +25,7 @@ from asimo_outreach.industries import DEFAULT_CITIES, INDUSTRIES
 from asimo_outreach.net import PoliteFetcher
 from asimo_outreach.review import export_review, import_review
 from asimo_outreach.send import local_today, run_send
+from asimo_outreach.sheet_queue import apply_confirmation, mark_in_review, rows_for_sheet
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -198,7 +199,7 @@ def save_letter_cmd(
     json_path: Path | None = typer.Option(None, "--json", help="Файл с письмом или списком писем"),
     force: bool = typer.Option(False, "--force", help="Заменить ещё не отправленное письмо"),
 ) -> None:
-    """Принять письмо агента и сразу поставить его в очередь отправки."""
+    """Принять письмо агента. Отправка ждёт подтверждения в Google Таблице."""
     if json_path is None:
         typer.echo("Передайте --json с письмами агента.")
         raise typer.Exit(code=2)
@@ -212,10 +213,65 @@ def save_letter_cmd(
         stats = save_letters(db, items, force=force)
     finally:
         db.close()
-    typer.echo(f"В очереди на отправку: {stats.saved}.")
+    typer.echo(f"Писем сохранено: {stats.saved}. Они ждут выгрузки в таблицу.")
     if stats.errors:
         _echo_errors(stats.errors)
         raise typer.Exit(code=1)
+
+
+@app.command("sheet-rows")
+def sheet_rows() -> None:
+    """JSON писем, которые ещё не выгружены в таблицу подтверждения."""
+    _settings, db = _settings_db()
+    try:
+        rows = rows_for_sheet(db)
+    finally:
+        db.close()
+    typer.echo(json.dumps(rows, ensure_ascii=False))
+
+
+@app.command("mark-queued")
+def mark_queued(
+    ids: str = typer.Option(..., "--ids", help="draft_id через запятую, уже записанные в таблицу"),
+) -> None:
+    """Пометить письма как выгруженные в таблицу, чтобы не добавить их второй раз."""
+    parsed: list[int] = []
+    for part in ids.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            parsed.append(int(part))
+        except ValueError:
+            typer.echo(f"Не число: {part}")
+            raise typer.Exit(code=2)
+    _settings, db = _settings_db()
+    try:
+        updated = mark_in_review(db, parsed)
+    finally:
+        db.close()
+    typer.echo(f"В таблице на подтверждении: {updated}.")
+
+
+@app.command("apply-confirmation")
+def apply_confirmation_cmd(
+    json_path: Path = typer.Option(..., "--json", help="Список {draft_id, status} из таблицы"),
+) -> None:
+    """Принять из таблицы статусы «подтверждено» и «отклонено»."""
+    _settings, db = _settings_db()
+    try:
+        try:
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            typer.echo(str(exc))
+            raise typer.Exit(code=2) from exc
+        if not isinstance(payload, list):
+            typer.echo("JSON должен быть списком.")
+            raise typer.Exit(code=2)
+        approved, rejected = apply_confirmation(db, payload)
+    finally:
+        db.close()
+    typer.echo(f"Подтверждено: {approved}. Отклонено: {rejected}.")
 
 
 @app.command("state-export")
@@ -284,7 +340,7 @@ def send(
         help="Потолок писем за день. Без флага берётся ASIMO_DAILY_LIMIT, по умолчанию 30.",
     ),
 ) -> None:
-    """Отправить письма, которые сохранил агент. Пауза 60–180 секунд, строка отписки, учёт bounce."""
+    """Отправить письма со статусом «подтверждено». Пауза 60–180 секунд, строка отписки, учёт bounce."""
     settings, db = _settings_db()
     cap = settings.daily_limit if limit is None else limit
     try:
@@ -299,6 +355,8 @@ def send(
         f"Bounce: {stats.bounced}. Отписок: {stats.unsubscribed}. "
         f"Не взято в этот запуск: {stats.skipped}."
     )
+    if stats.sent_ids:
+        typer.echo("Отправленные draft_id: " + ",".join(str(item) for item in stats.sent_ids))
     if stats.errors:
         _echo_errors(stats.errors)
 

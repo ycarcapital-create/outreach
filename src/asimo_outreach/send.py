@@ -52,6 +52,7 @@ class SendStats:
     unsubscribed: int = 0
     skipped: int = 0
     errors: list[str] = field(default_factory=list)
+    sent_ids: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -352,6 +353,7 @@ def run_send(
         if result.ok:
             db.mark_sent(int(draft["id"]), email, day, result.message_id)
             stats.sent += 1
+            stats.sent_ids.append(int(draft["id"]))
             continue
         if result.bounced:
             db.mark_send_failure(

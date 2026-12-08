@@ -12,6 +12,7 @@ from asimo_outreach.generate import (
     validate_letter,
 )
 from asimo_outreach.industries import DEFAULT_CITIES
+from asimo_outreach.sheet_queue import apply_confirmation, mark_in_review, rows_for_sheet
 from datetime import date
 
 SUBJECT = "Бесплатный расчёт автоматизации записи"
@@ -87,6 +88,12 @@ def test_save_letter_is_ready_to_send_without_review(tmp_path):
     assert queue[0]["email"] == "info@lilia.example.com"
     assert "AI-админ" in " ".join(queue[0]["asimo_offers"])
     draft_id = save_letter(db, company_id=company_id, subject=SUBJECT, body=BODY)
+    assert db.get_draft(draft_id)["status"] == "draft"
+    assert rows_for_sheet(db)[0]["draft_id"] == draft_id
+    assert rows_for_sheet(db)[0]["status"] == "на подтверждении"
+    assert mark_in_review(db, [draft_id]) == 1
+    assert rows_for_sheet(db) == []
+    assert apply_confirmation(db, [{"draft_id": draft_id, "status": "подтверждено"}]) == (1, 0)
     assert db.get_draft(draft_id)["status"] == "approved"
     assert pending_companies(db, limit=10) == []
     second_id = db.insert_company(

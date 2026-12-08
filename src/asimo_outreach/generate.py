@@ -29,7 +29,7 @@ PRICE_RE = re.compile(
     r"(?i)(\d+\s*(?:руб(?:л\w*)?|byn|rub|usd|eur)\b|[$€₽]|\bпрайс\b|\bтариф\w*\b|"
     r"\bскидк\w*\b|\d+\s*%)"
 )
-_BLOCKING_DRAFT = {"draft", "approved", "sent", "bounced", "rejected"}
+_BLOCKING_DRAFT = {"draft", "in_review", "approved", "sent", "bounced", "rejected"}
 
 
 class LetterError(ValueError):
@@ -197,7 +197,7 @@ def save_letter(
             "body": clean_body,
             "word_count": count_words(clean_body),
             "solution_ids": "[]",
-            "status": "approved",
+            "status": "draft",
         }
     )
 

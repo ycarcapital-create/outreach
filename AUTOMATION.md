@@ -18,6 +18,12 @@
 
 `ASIMO_LLM_API_KEY` не задавайте.
 
+Таблица подтверждения уже создана. Письма туда пишет агент через MCP Google Sheets, отдельный ключ Google не нужен.
+
+https://docs.google.com/spreadsheets/d/11rGAuWSCyrlLsGeeTGZanbZfKWmqt0Qgb6LLskkA728/edit
+
+Колонка `status`: «на подтверждении», «подтверждено», «отклонено», «отправлено». Отправка идёт только после «подтверждено».
+
 В `install` среды: `pip install -e .`
 
 Сеть среды должна пускать сайты компаний, `overpass-api.de`, SMTP-порт и IMAP.
@@ -42,6 +48,13 @@ if git cat-file -e origin/outreach-state:data/state.json 2>/dev/null; then
   git show origin/outreach-state:data/state.json > data/state.json
 fi
 python3 -m asimo_outreach state-import --path data/state.json
+
+Сначала отправь только то, что уже подтверждено в Google Таблице. Таблица: spreadsheetId 11rGAuWSCyrlLsGeeTGZanbZfKWmqt0Qgb6LLskkA728, вкладка «Письма». Прочитай её через Google Sheets read_range. Для строк, где status равен «подтверждено» или «отклонено», собери JSON [{"draft_id": 1, "status": "подтверждено"}] и выполни:
+
+python3 -m asimo_outreach apply-confirmation --json /tmp/confirmation.json
+python3 -m asimo_outreach send --limit 15
+
+У отправленных писем в колонке status поставь «отправлено» через write_range, не затирая остальные строки. Номера draft_id команда send печатает строкой «Отправленные draft_id:».
 
 Дальше сбор и поиск ящиков только для сегодняшнего окна городов:
 
@@ -76,7 +89,14 @@ info@asimo.by
 Затем:
 
 python3 -m asimo_outreach save-letter --json /tmp/letters.json
-python3 -m asimo_outreach send --limit 15
+python3 -m asimo_outreach sheet-rows > /tmp/sheet-rows.json
+
+Прочитай /tmp/sheet-rows.json. Добавь эти строки в таблицу через append_rows на вкладку «Письма», после заголовка. Колонки строго по порядку: draft_id, status, company, email, city, country, industry, subject, body. status уже равен «на подтверждении». Не перезаписывай существующие строки и не меняй status, который поставил человек. Затем пометь выгруженные id:
+
+python3 -m asimo_outreach mark-queued --ids 1,2,3
+
+Новые письма в этом запуске не отправляй. Их сначала подтверждают в таблице.
+
 python3 -m asimo_outreach state-export --path data/state.json
 
 Сохрани data/state.json на ветку outreach-state, не коммить его в текущую ветку кода. Если ветки ещё нет, создай её от текущего коммита во временном worktree:
