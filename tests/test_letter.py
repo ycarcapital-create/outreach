@@ -14,14 +14,16 @@ from asimo_outreach.generate import (
 from asimo_outreach.industries import DEFAULT_CITIES
 from datetime import date
 
-SUBJECT = "Запись, которая не теряется ночью"
+SUBJECT = "Бесплатный расчёт автоматизации записи"
 BODY = """Здравствуйте!
 
-Пишем из ASIMO, asimo.by. Смотрим на открытое описание «Лилия» в городе Брест и предлагаем только то, что следует из этого формата.
+Пишем из ASIMO. У салона «Лилия» в Бресте запись и ответы клиентам держатся на сотрудниках. Когда зал занят, заявка в мессенджере ждёт, пока кто-то освободится.
 
-Сотрудник не успевает отвечать в мессенджерах, когда идёт запись или зал занят. Здесь уместен ассистент, который сам уточняет услугу, время и имя, а готовую заявку оставляет человеку. Ночью и в выходные ответ не пропадает, а утром в работе уже есть понятный запрос, а не пустой чат.
+Для такой записи уместен ИИ-агент: он сам уточняет услугу и удобное время и оставляет администратору готовую заявку. Сотрудник подключается, когда вопрос выходит за обычный сценарий.
 
-Если это похоже на вашу текущую нагрузку, ответьте на письмо. Покажем, как такой сценарий сесть рядом с тем, как вы общаетесь с клиентами сейчас.
+Предлагаем бесплатную консультацию по экономической эффективности внедрения ИИ-агентов в этот бизнес. На ней руководитель узнает, сколько стоит автоматизация этих процессов и какую прибыль даст внедрение. Цифры считаем на встрече, в письме их нет.
+
+Ответьте на это письмо, и согласуем время консультации.
 
 С уважением,
 Команда ASIMO
@@ -39,12 +41,23 @@ def test_agent_letter_passes_constraints():
 
 
 def test_letter_rejects_price_and_unknown_numbers():
-    priced = BODY.replace("утром", "со скидкой 10%")
+    priced = BODY.replace("готовую заявку", "скидку 10%")
     with pytest.raises(LetterError):
         validate_letter(SUBJECT, priced, allowed_text="Лилия Брест")
-    numbered = BODY.replace("утром", "через 24 часа")
+    numbered = BODY.replace("готовую заявку", "заявку за 24 часа")
     with pytest.raises(LetterError):
         validate_letter(SUBJECT, numbered, allowed_text="Лилия Брест")
+    with_cost_word = BODY.replace("сколько стоит", "какова стоимость")
+    validate_letter(SUBJECT, with_cost_word, allowed_text="Лилия Брест")
+
+
+def test_letter_requires_consultation_with_cost_and_profit():
+    without_offer = BODY.replace("бесплатную консультацию", "короткий созвон")
+    with pytest.raises(LetterError):
+        validate_letter(SUBJECT, without_offer, allowed_text="Лилия Брест")
+    without_profit = BODY.replace("прибыль", "пользу")
+    with pytest.raises(LetterError):
+        validate_letter(SUBJECT, without_profit, allowed_text="Лилия Брест")
 
 
 def test_save_letter_is_ready_to_send_without_review(tmp_path):

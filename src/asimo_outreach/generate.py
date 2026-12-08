@@ -24,7 +24,7 @@ UNSUBSCRIBE_LINE = (
 
 PRICE_RE = re.compile(
     r"(?i)(\d+\s*(?:руб(?:л\w*)?|byn|rub|usd|eur)\b|[$€₽]|\bпрайс\b|\bтариф\w*\b|"
-    r"\bстоимост\w*\b|\bскидк\w*\b|\bцен[аыеуой]\b|\d+\s*%)"
+    r"\bскидк\w*\b|\d+\s*%)"
 )
 _BLOCKING_DRAFT = {"draft", "approved", "sent", "bounced", "rejected"}
 
@@ -78,7 +78,11 @@ def validate_letter(subject: str, body: str, *, allowed_text: str = "") -> None:
     if "с уважением" not in lowered:
         raise LetterError("в письме нет подписи")
     if PRICE_RE.search(body):
-        raise LetterError("в письме есть цена, скидка или процент")
+        raise LetterError("в письме есть конкретная цена, скидка или процент")
+    if "консультац" not in lowered or "бесплатн" not in lowered:
+        raise LetterError("в письме нет бесплатной консультации")
+    if not re.search(r"стоит|стоимост", lowered) or "прибыл" not in lowered:
+        raise LetterError("в письме нет расчёта стоимости автоматизации и прибыли от внедрения")
     if extra_numbers(body, allowed_text):
         raise LetterError("в письме есть цифры, которых нет в данных компании и тексте сайта")
     if not re.search(r"[А-Яа-яЁё]", body):
