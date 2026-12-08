@@ -16,7 +16,10 @@ MAX_WORDS = 140
 MAX_SUBJECT = 60
 MAX_SITE_TEXT = 6000
 
-SIGNATURE = "С уважением,\nКоманда ASIMO\nhttps://asimo.by\ninfo@asimo.by"
+PHONE = "+375336968993"
+SIGNATURE = (
+    "С уважением,\nКоманда ASIMO\nhttps://asimo.by\ninfo@asimo.by\n" + PHONE
+)
 UNSUBSCRIBE_LINE = (
     "Если вы не хотите получать письма от ASIMO, "
     "ответьте на это письмо словом «отписка». Мы больше не напишем на этот адрес."
@@ -55,13 +58,17 @@ def offers_for(industry: str) -> list[str]:
 def ensure_signature(body: str) -> str:
     text = (body or "").strip()
     lowered = text.lower()
-    if "asimo.by" in lowered and "info@asimo.by" in lowered and "с уважением" in lowered:
-        return text
-    return f"{text}\n\n{SIGNATURE}".strip()
+    if not ("asimo.by" in lowered and "info@asimo.by" in lowered and "с уважением" in lowered):
+        text = f"{text}\n\n{SIGNATURE}".strip()
+    if PHONE not in text:
+        text = f"{text.rstrip()}\n{PHONE}"
+    return text
 
 
 def extra_numbers(body: str, allowed_text: str) -> set[str]:
-    return set(re.findall(r"\d+", body)) - set(re.findall(r"\d+", allowed_text or ""))
+    allowed = set(re.findall(r"\d+", allowed_text or ""))
+    allowed.add(PHONE.lstrip("+"))
+    return set(re.findall(r"\d+", body)) - allowed
 
 
 def validate_letter(subject: str, body: str, *, allowed_text: str = "") -> None:
@@ -81,8 +88,12 @@ def validate_letter(subject: str, body: str, *, allowed_text: str = "") -> None:
         raise LetterError("в письме есть конкретная цена, скидка или процент")
     if "консультац" not in lowered or "бесплатн" not in lowered:
         raise LetterError("в письме нет бесплатной консультации")
+    if "экономическ" not in lowered:
+        raise LetterError("в письме нет консультации по экономической эффективности")
     if not re.search(r"стоит|стоимост", lowered) or "прибыл" not in lowered:
         raise LetterError("в письме нет расчёта стоимости автоматизации и прибыли от внедрения")
+    if PHONE not in body:
+        raise LetterError("в письме нет телефона ASIMO")
     if extra_numbers(body, allowed_text):
         raise LetterError("в письме есть цифры, которых нет в данных компании и тексте сайта")
     if not re.search(r"[А-Яа-яЁё]", body):
@@ -90,11 +101,8 @@ def validate_letter(subject: str, body: str, *, allowed_text: str = "") -> None:
 
 
 def choose_email(emails: list[str], *, suppressed: set[str], already_sent: set[str]) -> str | None:
-    candidates = [
-        email
-        for email in emails
-        if email not in suppressed and email not in already_sent
-    ]
+    blocked = {item.lower() for item in suppressed} | {item.lower() for item in already_sent}
+    candidates = [email for email in emails if email.lower() not in blocked]
     if not candidates:
         return None
     return sorted(candidates, key=email_rank)[0]
@@ -110,10 +118,11 @@ def pending_companies(db: Database, *, limit: int = 30) -> list[dict]:
     suppressed = db.suppressed_emails()
     already_sent = db.sent_emails()
     queue: list[dict] = []
+    seen: set[str] = set()
     for company in db.companies_for_analysis():
         emails = db.emails_for_company(int(company["id"]))
         email = choose_email(emails, suppressed=suppressed, already_sent=already_sent)
-        if not email:
+        if not email or email.lower() in seen:
             continue
         drafts = db.drafts_for_email(email)
         if any(row["status"] in _BLOCKING_DRAFT for row in drafts):
@@ -134,6 +143,7 @@ def pending_companies(db: Database, *, limit: int = 30) -> list[dict]:
                 "asimo_offers": offers_for(company["industry"]),
             }
         )
+        seen.add(email.lower())
         if len(queue) >= limit:
             break
     return queue

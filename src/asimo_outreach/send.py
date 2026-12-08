@@ -101,13 +101,14 @@ def select_drafts(
         return []
     chosen: list[dict] = []
     seen: set[str] = set()
+    blocked = {item.lower() for item in suppressed} | {item.lower() for item in already_sent}
     for draft in drafts:
         if draft.get("excluded_reason"):
             continue
         if draft.get("status") != "approved":
             continue
         email = str(draft["email"]).lower()
-        if email in suppressed or email in already_sent or email in seen:
+        if email in blocked or email in seen:
             continue
         chosen.append(draft)
         seen.add(email)

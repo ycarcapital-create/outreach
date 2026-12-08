@@ -23,12 +23,13 @@ BODY = """Здравствуйте!
 
 Предлагаем бесплатную консультацию по экономической эффективности внедрения ИИ-агентов в этот бизнес. На ней руководитель узнает, сколько стоит автоматизация этих процессов и какую прибыль даст внедрение. Цифры считаем на встрече, в письме их нет.
 
-Ответьте на это письмо, и согласуем время консультации.
+Ответьте на это письмо или позвоните, и согласуем время консультации.
 
 С уважением,
 Команда ASIMO
 https://asimo.by
 info@asimo.by
++375336968993
 """
 
 
@@ -58,6 +59,9 @@ def test_letter_requires_consultation_with_cost_and_profit():
     without_profit = BODY.replace("прибыль", "пользу")
     with pytest.raises(LetterError):
         validate_letter(SUBJECT, without_profit, allowed_text="Лилия Брест")
+    without_phone = BODY.replace("+375336968993", "")
+    with pytest.raises(LetterError):
+        validate_letter(SUBJECT, without_phone, allowed_text="Лилия Брест")
 
 
 def test_save_letter_is_ready_to_send_without_review(tmp_path):
@@ -85,6 +89,24 @@ def test_save_letter_is_ready_to_send_without_review(tmp_path):
     draft_id = save_letter(db, company_id=company_id, subject=SUBJECT, body=BODY)
     assert db.get_draft(draft_id)["status"] == "approved"
     assert pending_companies(db, limit=10) == []
+    second_id = db.insert_company(
+        {
+            "dedupe_key": "web:lilia-2.example.com",
+            "name": "Лилия на Московской",
+            "website": "https://lilia-2.example.com",
+            "city": "Брест",
+            "country": "BY",
+            "industry": "beauty",
+            "source": "test",
+            "description": "запись на стрижку",
+            "oked": "",
+            "category": "Салон красоты",
+        }
+    )
+    db.add_email(second_id, "Info@lilia.example.com", "https://lilia-2.example.com/")
+    assert pending_companies(db, limit=10) == []
+    with pytest.raises(LetterError):
+        save_letter(db, company_id=second_id, subject=SUBJECT, body=BODY)
     db.close()
 
 

@@ -296,7 +296,7 @@ class Database:
     def drafts_for_email(self, email: str) -> list[sqlite3.Row]:
         return list(
             self.conn.execute(
-                "SELECT * FROM drafts WHERE email = ? ORDER BY id",
+                "SELECT * FROM drafts WHERE lower(email) = lower(?) ORDER BY id",
                 (email,),
             )
         )
@@ -374,12 +374,12 @@ class Database:
 
     def sent_emails(self) -> set[str]:
         rows = self.conn.execute(
-            "SELECT DISTINCT email FROM send_log WHERE status IN ('sent', 'bounced')"
+            "SELECT DISTINCT lower(email) AS email FROM send_log WHERE status IN ('sent', 'bounced')"
         )
         return {row["email"] for row in rows}
 
     def suppressed_emails(self) -> set[str]:
-        rows = self.conn.execute("SELECT email FROM suppressions")
+        rows = self.conn.execute("SELECT lower(email) AS email FROM suppressions")
         return {row["email"] for row in rows}
 
     def suppress(self, email: str, reason: str, detail: str = "") -> None:

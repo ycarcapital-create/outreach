@@ -123,6 +123,13 @@ def test_select_drafts_keeps_only_fresh_approved_within_quota():
         quota=10,
     )
     assert [row["id"] for row in chosen] == [1]
+    again = select_drafts(
+        drafts,
+        suppressed=set(),
+        already_sent={"Info@A.example"},
+        quota=10,
+    )
+    assert [row["id"] for row in again] == [4]
     assert select_drafts(drafts, suppressed=set(), already_sent=set(), quota=0) == []
     assert remaining_quota(25, 30) == 5
     assert remaining_quota(30, 30) == 0
