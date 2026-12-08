@@ -7,7 +7,6 @@ import pytest
 
 from asimo_outreach.config import Settings
 from asimo_outreach.db import Database
-from asimo_outreach.generate import build_letter
 from asimo_outreach.send import (
     classify_incoming,
     classify_smtp,
@@ -85,15 +84,14 @@ def _company(db: Database, *, name: str, email: str, industry: str = "beauty") -
         }
     )
     db.add_email(company_id, email, f"https://{email.split('@')[1]}/")
-    letter = build_letter(name=name, city="Минск", industry=industry, solution_ids=["ai_admin", "ai_agent"])
     draft_id = db.add_draft(
         {
             "company_id": company_id,
             "email": email,
-            "subject": letter.subject,
-            "body": letter.body,
-            "word_count": letter.word_count,
-            "solution_ids": '["ai_admin"]',
+            "subject": "Тест",
+            "body": "Тестовое письмо для отправки. https://asimo.by",
+            "word_count": 4,
+            "solution_ids": "[]",
         }
     )
     return draft_id

@@ -2,30 +2,33 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import typer
 
 from asimo_outreach import __version__
 from asimo_outreach.analyze import LLMError, analyze_companies
+
 from asimo_outreach.collect import (
     collect_osm,
     import_companies,
     parse_city_token,
     read_company_csv,
+    select_cities,
 )
 from asimo_outreach.config import load_settings
-from asimo_outreach.db import Database
+from asimo_outreach.db import Database, export_state, import_state
 from asimo_outreach.find_emails import CONTACT_PATHS, find_company_emails
-from asimo_outreach.generate import generate_letters
-from asimo_outreach.industries import INDUSTRIES
+from asimo_outreach.generate import LetterError, load_letter_items, pending_companies, save_letters
+from asimo_outreach.industries import DEFAULT_CITIES, INDUSTRIES
 from asimo_outreach.net import PoliteFetcher
 from asimo_outreach.review import export_review, import_review
 from asimo_outreach.send import local_today, run_send
 
 app = typer.Typer(
     no_args_is_help=True,
-    help="ASIMO: компании Беларуси и России, общие email, черновики и отправка после проверки.",
+    help="ASIMO: компании Беларуси и России, общие email и отправка писем, которые написал агент.",
 )
 
 
@@ -58,12 +61,19 @@ def collect(
     cities: str | None = typer.Option(None, "--cities", help="Города через запятую. Пример: Минск,Москва или Брест:BY"),
     industries: str | None = typer.Option(None, "--industries", help="Ключи отраслей через запятую"),
     max_per_query: int = typer.Option(15, "--max-per-query", min=1, max=50),
+    city_offset: int = typer.Option(0, "--city-offset", min=0, help="С какой позиции списка городов начать"),
+    city_limit: int | None = typer.Option(None, "--city-limit", help="Сколько городов взять из списка"),
+    rotate_daily: bool = typer.Option(
+        False,
+        "--rotate-daily",
+        help="Каждый день брать следующее окно городов, чтобы обойти весь список",
+    ),
 ) -> None:
     """Собрать компании. IT по названию, описанию, категории и ОКЭД не сохраняется."""
     if csv is None and not osm and not cities:
         typer.echo("Укажите источник: --csv файл или --osm.")
         typer.echo("Пример CSV: asimo-outreach collect --csv data/sample_companies.csv")
-        typer.echo("Пример OSM: asimo-outreach collect --osm --cities Минск,Москва")
+        typer.echo("Пример OSM: asimo-outreach collect --osm --rotate-daily --city-limit 6")
         raise typer.Exit(code=2)
     settings, db = _settings_db()
     try:
@@ -71,9 +81,17 @@ def collect(
             stats = import_companies(db, read_company_csv(str(csv)))
             _print_import(stats)
         if osm or cities:
-            chosen = None
+            chosen = list(DEFAULT_CITIES)
             if cities:
                 chosen = [parse_city_token(part) for part in cities.split(",") if part.strip()]
+            chosen = select_cities(
+                chosen,
+                offset=city_offset,
+                limit=city_limit,
+                rotate_daily=rotate_daily,
+                today=local_today(settings.timezone),
+            )
+            typer.echo("Города этого запуска: " + ", ".join(city for city, _country in chosen))
             selected = None
             if industries:
                 selected = [part.strip() for part in industries.split(",") if part.strip()]
@@ -114,6 +132,7 @@ def _print_import(stats) -> None:
 @app.command("find-emails")
 def find_emails(
     refresh: bool = typer.Option(False, "--refresh", help="Обойти сайты заново, даже если email уже есть"),
+    limit: int | None = typer.Option(None, "--limit", help="Сколько сайтов обойти за этот запуск"),
 ) -> None:
     """Открыть главную, /contacts, /kontakty и /about. Взять только общие ящики."""
     settings, db = _settings_db()
@@ -123,7 +142,7 @@ def find_emails(
         delay_max=settings.delay_max,
     )
     try:
-        stats = find_company_emails(db, fetcher=fetcher, refresh=refresh)
+        stats = find_company_emails(db, fetcher=fetcher, refresh=refresh, limit=limit)
     finally:
         fetcher.close()
         db.close()
@@ -143,7 +162,7 @@ def find_emails(
 
 @app.command()
 def analyze() -> None:
-    """Прочитать текст сайта моделью и выбрать 1–2 решения ASIMO."""
+    """Необязательный разбор через внешний API. Автоматизация его не вызывает."""
     settings, db = _settings_db()
     if not settings.llm_api_key:
         db.close()
@@ -162,18 +181,73 @@ def analyze() -> None:
 
 
 @app.command()
-def generate(
-    force: bool = typer.Option(False, "--force", help="Собрать новый черновик, если старый ещё не отправлен"),
+def pending(
+    limit: int = typer.Option(30, "--limit", help="Сколько компаний отдать агенту за запуск"),
 ) -> None:
-    """Собрать письмо на русском: 90–140 слов, одна идея, один кейс, без цены."""
+    """JSON компаний, которым агент ещё не написал письмо."""
     _settings, db = _settings_db()
     try:
-        stats = generate_letters(db, force=force)
+        queue = pending_companies(db, limit=limit)
     finally:
         db.close()
-    typer.echo(f"Черновиков: {stats.drafts}. Пропущено: {stats.skipped}.")
+    typer.echo(json.dumps(queue, ensure_ascii=False, indent=2))
+
+
+@app.command("save-letter")
+def save_letter_cmd(
+    json_path: Path | None = typer.Option(None, "--json", help="Файл с письмом или списком писем"),
+    force: bool = typer.Option(False, "--force", help="Заменить ещё не отправленное письмо"),
+) -> None:
+    """Принять письмо агента и сразу поставить его в очередь отправки."""
+    if json_path is None:
+        typer.echo("Передайте --json с письмами агента.")
+        raise typer.Exit(code=2)
+    _settings, db = _settings_db()
+    try:
+        try:
+            items = load_letter_items(json_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, LetterError) as exc:
+            typer.echo(str(exc))
+            raise typer.Exit(code=2) from exc
+        stats = save_letters(db, items, force=force)
+    finally:
+        db.close()
+    typer.echo(f"В очереди на отправку: {stats.saved}.")
     if stats.errors:
         _echo_errors(stats.errors)
+        raise typer.Exit(code=1)
+
+
+@app.command("state-export")
+def state_export(path: Path = typer.Option(Path("data/state.json"), "--path")) -> None:
+    """Сохранить базу в JSON, чтобы следующий запуск автоматизации её увидел."""
+    _settings, db = _settings_db()
+    try:
+        payload = export_state(db)
+    finally:
+        db.close()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    typer.echo(f"Состояние записано в {path}.")
+
+
+@app.command("state-import")
+def state_import(path: Path = typer.Option(Path("data/state.json"), "--path")) -> None:
+    """Загрузить JSON состояния. Если файла нет, база остаётся пустой."""
+    if not path.exists():
+        typer.echo(f"Файла {path} нет, начинаем с пустой базы.")
+        return
+    _settings, db = _settings_db()
+    try:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            import_state(db, payload)
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            typer.echo(str(exc))
+            raise typer.Exit(code=2) from exc
+    finally:
+        db.close()
+    typer.echo(f"Состояние загружено из {path}.")
 
 
 @app.command("export-review")
@@ -182,7 +256,7 @@ def export_review_cmd(
     force: bool = typer.Option(False, "--force", help="Перезаписать существующий CSV"),
     import_path: Path | None = typer.Option(None, "--import", help="Забрать из CSV статусы approved и rejected"),
 ) -> None:
-    """Выгрузить черновики. Статус approved или rejected ставится в CSV вручную."""
+    """Необязательная выгрузка писем в CSV. Для отправки она не нужна."""
     _settings, db = _settings_db()
     try:
         if import_path is not None:
@@ -197,9 +271,7 @@ def export_review_cmd(
         except FileExistsError as exc:
             typer.echo(str(exc))
             raise typer.Exit(code=2) from exc
-        typer.echo(f"Черновиков в {path}: {stats.exported}.")
-        typer.echo("В колонке status поставьте approved или rejected и верните файл:")
-        typer.echo(f"asimo-outreach export-review --import {path}")
+        typer.echo(f"Писем в {path}: {stats.exported}.")
     finally:
         db.close()
 
@@ -212,7 +284,7 @@ def send(
         help="Потолок писем за день. Без флага берётся ASIMO_DAILY_LIMIT, по умолчанию 30.",
     ),
 ) -> None:
-    """Отправить только approved. Пауза 60–180 секунд, строка отписки, учёт bounce."""
+    """Отправить письма, которые сохранил агент. Пауза 60–180 секунд, строка отписки, учёт bounce."""
     settings, db = _settings_db()
     cap = settings.daily_limit if limit is None else limit
     try:

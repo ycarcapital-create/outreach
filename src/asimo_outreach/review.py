@@ -83,8 +83,22 @@ def import_review(db: Database, path: Path) -> ReviewStats:
                 continue
             subject = (row.get("subject") or draft["subject"]).strip()
             body = row.get("body") or draft["body"]
+            company = db.conn.execute(
+                "SELECT name, city, description FROM companies WHERE id = ?",
+                (draft["company_id"],),
+            ).fetchone()
+            allowed = ""
+            if company is not None:
+                allowed = "\n".join(
+                    [
+                        company["name"] or "",
+                        company["city"] or "",
+                        company["description"] or "",
+                        db.page_text(int(draft["company_id"])),
+                    ]
+                )
             try:
-                validate_letter(subject, body)
+                validate_letter(subject, body, allowed_text=allowed)
             except LetterError as exc:
                 stats.errors.append(f"строка {line_no}: {exc}")
                 continue

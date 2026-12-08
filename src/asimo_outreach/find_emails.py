@@ -47,9 +47,13 @@ def find_company_emails(
     fetcher,
     mx_lookup: MxLookup = default_mx_lookup,
     refresh: bool = False,
+    limit: int | None = None,
 ) -> FindStats:
     stats = FindStats()
-    for company in db.companies_for_fetch(refresh=refresh):
+    companies = db.companies_for_fetch(refresh=refresh)
+    if limit is not None:
+        companies = companies[: max(0, limit)]
+    for company in companies:
         stats.companies += 1
         website = company["website"]
         if not website:

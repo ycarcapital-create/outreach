@@ -8,6 +8,7 @@ import random
 import re
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Callable
 from urllib.parse import urlparse
 
@@ -231,6 +232,28 @@ def read_company_csv(path: str) -> list[dict]:
             item = {(key or "").strip().lower(): (value or "").strip() for key, value in raw.items()}
             rows.append(item)
         return rows
+
+
+def select_cities(
+    cities: list[tuple[str, str]],
+    *,
+    offset: int = 0,
+    limit: int | None = None,
+    rotate_daily: bool = False,
+    today: date | None = None,
+) -> list[tuple[str, str]]:
+    """Срез списка городов. При rotate_daily каждый день берётся следующее окно."""
+    if not cities:
+        return []
+    if rotate_daily:
+        size = 8 if limit is None else limit
+        size = max(1, min(size, len(cities)))
+        start = (today or date.today()).toordinal() % len(cities)
+        return [cities[(start + index) % len(cities)] for index in range(size)]
+    start = max(0, offset)
+    if limit is None:
+        return cities[start:]
+    return cities[start : start + max(0, limit)]
 
 
 def collect_osm(

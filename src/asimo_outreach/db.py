@@ -308,13 +308,14 @@ class Database:
             INSERT INTO drafts (
                 company_id, email, subject, body, status, word_count, solution_ids,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 row["company_id"],
                 row["email"],
                 row["subject"],
                 row["body"],
+                row.get("status") or "draft",
                 row["word_count"],
                 row["solution_ids"],
                 now,
@@ -501,3 +502,53 @@ class Database:
             "unsubscribed": count("SELECT COUNT(*) AS n FROM suppressions WHERE reason = 'unsubscribe'"),
             "bounced": count("SELECT COUNT(*) AS n FROM suppressions WHERE reason = 'bounce'"),
         }
+
+
+STATE_TABLES = (
+    "companies",
+    "pages",
+    "emails",
+    "analyses",
+    "drafts",
+    "send_log",
+    "suppressions",
+)
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return [row["name"] for row in rows]
+
+
+def export_state(db: "Database") -> dict:
+    payload: dict[str, object] = {"version": 1}
+    for table in STATE_TABLES:
+        columns = _table_columns(db.conn, table)
+        rows = db.conn.execute(f"SELECT {', '.join(columns)} FROM {table}").fetchall()
+        payload[table] = [{column: row[column] for column in columns} for row in rows]
+    return payload
+
+
+def import_state(db: "Database", payload: dict) -> None:
+    if payload.get("version") != 1:
+        raise ValueError("неизвестная версия файла состояния")
+    db.conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        for table in reversed(STATE_TABLES):
+            db.conn.execute(f"DELETE FROM {table}")
+        for table in STATE_TABLES:
+            columns = _table_columns(db.conn, table)
+            for row in payload.get(table) or []:
+                if not isinstance(row, dict):
+                    continue
+                present = [column for column in columns if column in row]
+                if not present:
+                    continue
+                placeholders = ", ".join("?" for _ in present)
+                db.conn.execute(
+                    f"INSERT INTO {table} ({', '.join(present)}) VALUES ({placeholders})",
+                    [row[column] for column in present],
+                )
+        db.conn.commit()
+    finally:
+        db.conn.execute("PRAGMA foreign_keys = ON")

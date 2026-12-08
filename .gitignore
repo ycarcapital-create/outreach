@@ -12,3 +12,4 @@ build/
 data/*.db
 data/*.db-*
 data/review.csv
+data/state.json
