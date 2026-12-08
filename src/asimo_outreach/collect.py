@@ -108,21 +108,62 @@ def industry_for_place(industry: str, name: str) -> str:
     return industry
 
 
-def build_overpass_query(city: str, country: str, tags: list[tuple[str, str]], limit: int) -> str:
+def format_bbox(bbox: tuple[float, float, float, float]) -> str:
+    south, west, north, east = (float(value) for value in bbox)
+    if not (-90 <= south < north <= 90 and -180 <= west < east <= 180):
+        raise ValueError("некорректная рамка города")
+    return f"({south:.6f},{west:.6f},{north:.6f},{east:.6f})"
+
+
+def lookup_city_bbox(
+    city: str,
+    country: str,
+    *,
+    client: httpx.Client,
+    user_agent: str,
+) -> tuple[float, float, float, float]:
+    """Рамка города. Поиск по области administrative в OSM не находит многие города РФ."""
     city_name = quote_osm_name(city)
     country_name = COUNTRY_AREA_NAME[country]
+    response = client.get(
+        "https://nominatim.openstreetmap.org/search",
+        params={"q": f"{city_name}, {country_name}", "format": "jsonv2", "limit": 1},
+        headers={"User-Agent": user_agent, "Accept": "application/json"},
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, list) or not payload:
+        raise ValueError(f"нет рамки для {city_name}")
+    box = payload[0].get("boundingbox") or []
+    if len(box) != 4:
+        raise ValueError(f"нет рамки для {city_name}")
+    south, north, west, east = (float(item) for item in box)
+    format_bbox((south, west, north, east))
+    return south, west, north, east
+
+
+def build_overpass_query(
+    city: str,
+    country: str,
+    tags: list[tuple[str, str]],
+    limit: int,
+    *,
+    bbox: tuple[float, float, float, float],
+) -> str:
+    quote_osm_name(city)
+    if country not in COUNTRY_AREA_NAME:
+        raise KeyError(country)
+    box = format_bbox(bbox)
     lines: list[str] = []
     for key, value in tags:
         if not _OSM_KEY_RE.fullmatch(key) or not _OSM_VALUE_RE.fullmatch(value):
             raise ValueError(f"некорректный тег OSM: {key}={value}")
         for geom in ("node", "way", "relation"):
-            lines.append(f'{geom}["{key}"="{value}"](area.searchArea);')
+            lines.append(f'{geom}["{key}"="{value}"]{box};')
     bounded = max(1, min(int(limit), 50))
     inner = "\n".join(lines)
     return (
-        "[out:json][timeout:30];\n"
-        f'area["name"="{country_name}"]["admin_level"="2"]->.country;\n'
-        f'area["name"="{city_name}"]["boundary"="administrative"](area.country)->.searchArea;\n'
+        "[out:json][timeout:25];\n"
         "(\n"
         f"{inner}\n"
         ");\n"
@@ -282,21 +323,48 @@ def collect_osm(
     first = True
     try:
         for city, country in chosen:
+            if not first:
+                sleeper(randomizer.uniform(delay_min, delay_max))
+            first = False
+            try:
+                bbox = lookup_city_bbox(city, country, client=http, user_agent=user_agent)
+            except (httpx.HTTPError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                stats.errors.append(f"{city}: {exc.__class__.__name__}")
+                continue
             for industry in selected:
                 if not first:
                     sleeper(randomizer.uniform(delay_min, delay_max))
                 first = False
-                query = build_overpass_query(city, country, OSM_TAGS[industry], max_per_query)
-                try:
-                    response = http.post(
-                        overpass_url,
-                        data={"data": query},
-                        headers={"User-Agent": user_agent, "Accept": "application/json"},
-                    )
-                    response.raise_for_status()
-                    payload = response.json()
-                except (httpx.HTTPError, json.JSONDecodeError) as exc:
-                    stats.errors.append(f"{city}/{industry}: {exc.__class__.__name__}")
+                query = build_overpass_query(
+                    city, country, OSM_TAGS[industry], max_per_query, bbox=bbox
+                )
+                payload = None
+                last_error = "HTTPError"
+                for attempt in range(4):
+                    try:
+                        response = http.post(
+                            overpass_url,
+                            data={"data": query},
+                            headers={"User-Agent": user_agent, "Accept": "application/json"},
+                        )
+                        if response.status_code in {429, 502, 503, 504}:
+                            last_error = f"HTTP{response.status_code}"
+                            sleeper(min(60.0, 8.0 * (2**attempt)))
+                            continue
+                        response.raise_for_status()
+                        payload = response.json()
+                        remark = str(payload.get("remark") or "")
+                        if "error" in remark.lower() or "timed out" in remark.lower():
+                            last_error = "OverpassRemark"
+                            payload = None
+                            sleeper(min(60.0, 8.0 * (2**attempt)))
+                            continue
+                        break
+                    except (httpx.HTTPError, json.JSONDecodeError) as exc:
+                        last_error = exc.__class__.__name__
+                        sleeper(min(60.0, 8.0 * (2**attempt)))
+                if payload is None:
+                    stats.errors.append(f"{city}/{industry}: {last_error}")
                     continue
                 for row in rows_from_overpass(payload, city=city, country=country, industry=industry):
                     stats.add(_store_row(db, row))

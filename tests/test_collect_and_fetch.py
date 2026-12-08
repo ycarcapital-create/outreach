@@ -6,9 +6,10 @@ import pytest
 
 
 def test_overpass_query_is_bounded_and_rejects_injection():
-    query = build_overpass_query("Минск", "BY", [("shop", "beauty")], 10)
-    assert 'area["name"="Беларусь"]' in query
-    assert '["shop"="beauty"]' in query
+    query = build_overpass_query(
+        "Минск", "BY", [("shop", "beauty")], 10, bbox=(53.83, 27.40, 53.97, 27.70)
+    )
+    assert '["shop"="beauty"](53.830000,27.400000,53.970000,27.700000)' in query
     assert "out tags center 10" in query
     with pytest.raises(ValueError):
         parse_city_token('Минск"];out;')
