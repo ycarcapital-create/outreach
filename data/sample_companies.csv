@@ -1,0 +1,16 @@
+name,website,city,country,industry,source,description,oked,category
+Салон красоты Лилия,https://lilia.example.com,Минск,BY,beauty,sample,запись на стрижку и окрашивание,,Салон красоты
+Барбершоп Север,https://sever.example.com,Гомель,BY,barbershop,sample,мужские стрижки,,барбершоп
+Медицинский центр Здоровье,https://zdorovie.example.com,Брест,BY,medical,sample,приём терапевта и анализы,,Медцентр
+Автосалон Запад,https://zapad.example.com,Москва,RU,car_sales,sample,продажа новых автомобилей,,Автосалон
+Прокат авто Трасса,https://trassa.example.com,Казань,RU,car_rental,sample,посуточная аренда авто,,Аренда авто
+Строительная компания Монолит,https://monolit.example.com,Москва,RU,construction,sample,строительство жилых домов,,Строительство
+Сеть магазинов Полесье,https://polesie.example.com,Минск,BY,retail,sample,продуктовые магазины,,Ритейл
+Кафе Двор,https://dvor.example.com,Витебск,BY,horeca,sample,кухня и банкеты,,Ресторан
+Химчистка Блеск,https://blesk.example.com,Гродно,BY,services,sample,химчистка одежды,,Бытовые услуги
+Школа английского языка,https://english.example.com,Могилев,BY,education,sample,курсы английского для взрослых,,Образование
+Интернет-магазин одежды,https://odezhda.example.com,Санкт-Петербург,RU,retail,sample,доставка одежды,,розничная торговля
+Digital Beauty,https://digital-beauty.example.com,Минск,BY,beauty,sample,салон маникюра,,Салон красоты
+ООО СофтЛайн,https://softline.example.com,Минск,BY,services,sample,разработка программного обеспечения,62.01,IT
+Веб-студия Пиксель,https://pixel.example.com,Москва,RU,services,sample,веб-студия полного цикла,,Веб-разработка
+ИТ-Сервис,https://it-service.example.com,Москва,RU,services,sample,обслуживание компьютеров,,IT-услуги
