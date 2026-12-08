@@ -1,6 +1,6 @@
 import random
 
-from asimo_outreach.collect import build_overpass_query, parse_city_token, rows_from_overpass
+from asimo_outreach.collect import build_overpass_query, osm_emails, parse_city_token, rows_from_overpass
 from asimo_outreach.net import FetchResult, PoliteFetcher, robots_allows
 import pytest
 
@@ -9,12 +9,22 @@ def test_overpass_query_is_bounded_and_rejects_injection():
     query = build_overpass_query(
         "Минск", "BY", [("shop", "beauty")], 10, bbox=(53.83, 27.40, 53.97, 27.70)
     )
-    assert '["shop"="beauty"](53.830000,27.400000,53.970000,27.700000)' in query
+    assert 'nwr["shop"="beauty"]["website"](53.830000,27.400000,53.970000,27.700000)' in query
+    assert '["email"]' in query
     assert "out tags center 10" in query
     with pytest.raises(ValueError):
         parse_city_token('Минск"];out;')
     assert parse_city_token("Могилёв") == ("Могилёв", "BY")
     assert parse_city_token("Казань:RU") == ("Казань", "RU")
+
+
+def test_osm_email_is_kept_without_a_website():
+    tags = {"name": "Баня", "contact:email": "Info@Banya.by, noreply@banya.by"}
+    assert osm_emails(tags) == ["info@banya.by"]
+    payload = {"elements": [{"tags": {**tags, "shop": "beauty"}}]}
+    rows = rows_from_overpass(payload, city="Минск", country="BY", industry="beauty")
+    assert rows[0]["website"] == ""
+    assert rows[0]["emails"] == ["info@banya.by"]
 
 
 def test_hairdresser_without_barber_name_is_beauty():

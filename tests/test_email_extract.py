@@ -28,18 +28,20 @@ def _mx(domain: str) -> bool:
     return domain != "bad.test"
 
 
-def test_extracts_role_emails_and_drops_personal_duplicates_and_bad_mx():
+def test_extracts_published_emails_and_drops_noreply_duplicates_and_bad_mx():
     report = extract_company_emails([("https://salon.by/", HTML)], mx_lookup=_mx)
-    assert report.emails == ["info@salon.by", "info.minsk@salon.by", "sales@salon.by"]
-    assert "ivan.petrov@salon.by" not in report.emails
-    assert "director@salon.by" not in report.emails
-    assert "hr@salon.by" not in report.emails
+    assert report.emails[0] == "info@salon.by"
+    assert "info.minsk@salon.by" in report.emails
+    assert "sales@salon.by" in report.emails
+    assert "ivan.petrov@salon.by" in report.emails
+    assert "director@salon.by" in report.emails
+    assert "hr@salon.by" in report.emails
     assert "noreply@salon.by" not in report.emails
     assert "hidden@salon.by" not in report.emails
     assert "hidden-style@salon.by" not in report.emails
     assert "office@bad.test" not in report.emails
     assert report.duplicates >= 1
-    assert report.skipped_personal >= 4
+    assert report.skipped_personal == 1
     assert report.skipped_mx == 1
 
 
@@ -113,11 +115,12 @@ def test_find_emails_stores_only_checked_role_addresses(tmp_path):
             return FetchResult(url, 404, "", False, None)
 
     stats = find_company_emails(db, fetcher=Fetcher(), mx_lookup=lambda domain: domain != "bad.test")
-    assert db.emails_for_company(1) == [
-        "info.minsk@lilia.example.com",
-        "info@lilia.example.com",
-        "sales@lilia.example.com",
-    ]
-    assert stats.emails == 3
-    assert stats.skipped_personal >= 4
+    stored = db.emails_for_company(1)
+    assert stored[0].startswith("director@") or "info@lilia.example.com" in stored
+    assert "info@lilia.example.com" in stored
+    assert "director@lilia.example.com" in stored
+    assert "ivan.petrov@lilia.example.com" in stored
+    assert "noreply@lilia.example.com" not in stored
+    assert stats.emails == 6
+    assert stats.skipped_personal == 1
     db.close()

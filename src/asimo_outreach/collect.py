@@ -24,6 +24,7 @@ from asimo_outreach.industries import (
     industry_key,
 )
 from asimo_outreach.it_filter import exclusion_reason
+from asimo_outreach.email_extract import default_mx_lookup, is_blocked_address, syntax_ok
 from asimo_outreach.net import normalize_website
 
 _CITY_RE = re.compile(r"^[0-9A-Za-zА-Яа-яЁёІіЎў.\-\s]{2,80}$")
@@ -155,11 +156,12 @@ def build_overpass_query(
         raise KeyError(country)
     box = format_bbox(bbox)
     lines: list[str] = []
+    # В лимит попадают точки, где уже есть сайт или почта. Иначе слот занимает точка без контакта.
     for key, value in tags:
         if not _OSM_KEY_RE.fullmatch(key) or not _OSM_VALUE_RE.fullmatch(value):
             raise ValueError(f"некорректный тег OSM: {key}={value}")
-        for geom in ("node", "way", "relation"):
-            lines.append(f'{geom}["{key}"="{value}"]{box};')
+        for contact in ("website", "contact:website", "email", "contact:email"):
+            lines.append(f'nwr["{key}"="{value}"]["{contact}"]{box};')
     bounded = max(1, min(int(limit), 50))
     inner = "\n".join(lines)
     return (
@@ -200,9 +202,26 @@ def rows_from_overpass(payload: dict, *, city: str, country: str, industry: str)
                 "description": str(tags.get("description") or "").strip(),
                 "oked": "",
                 "category": matched[0] if matched else industry,
+                "emails": osm_emails(tags),
             }
         )
     return rows
+
+
+def osm_emails(tags: dict) -> list[str]:
+    """Почта из карточки OSM, даже если сайта нет."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for key in ("email", "contact:email", "contact:mail"):
+        raw = str(tags.get(key) or "")
+        for part in re.split(r"[\s,;]+", raw):
+            token = part.strip().lower().strip("<>\"'")
+            if not token or token in seen:
+                continue
+            seen.add(token)
+            if syntax_ok(token) and not is_blocked_address(token):
+                found.append(token)
+    return found
 
 
 def _store_row(db: Database, row: dict) -> str:
@@ -242,12 +261,26 @@ def _store_row(db: Database, row: dict) -> str:
     payload["dedupe_key"] = key or name_key(name, city, country)
     try:
         if existing:
-            db.update_company(int(existing["id"]), payload, excluded_reason=None)
-            return "updated"
-        db.insert_company(payload)
-        return "inserted"
+            company_id = int(existing["id"])
+            db.update_company(company_id, payload, excluded_reason=None)
+            outcome = "updated"
+        else:
+            company_id = db.insert_company(payload)
+            outcome = "inserted"
+        _save_osm_emails(db, company_id, row.get("emails") or [])
+        return outcome
     except sqlite3.IntegrityError:
         return "invalid"
+
+
+def _save_osm_emails(db: Database, company_id: int, emails: list[str]) -> None:
+    for email in emails:
+        if not syntax_ok(email) or is_blocked_address(email):
+            continue
+        domain = email.split("@", 1)[1]
+        if not default_mx_lookup(domain):
+            continue
+        db.add_email(company_id, email, "openstreetmap")
 
 
 def import_companies(db: Database, rows: list[dict]) -> ImportStats:
@@ -289,7 +322,7 @@ def select_cities(
     if rotate_daily:
         size = 8 if limit is None else limit
         size = max(1, min(size, len(cities)))
-        start = (today or date.today()).toordinal() % len(cities)
+        start = ((today or date.today()).toordinal() + max(0, offset)) % len(cities)
         return [cities[(start + index) % len(cities)] for index in range(size)]
     start = max(0, offset)
     if limit is None:

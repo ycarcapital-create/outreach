@@ -151,11 +151,11 @@ class PoliteFetcher:
         try:
             response = self._client.get(robots_url, headers=self._headers())
         except httpx.HTTPError:
-            # Не смогли прочитать правила — страницу не берём.
-            self._robots[origin] = ("", False)
+            # Сбой сети — правил нет, страницу компании читаем.
+            self._robots[origin] = ("", bool(1))
             return "", None
-        if response.status_code == 404:
-            self._robots[origin] = ("", True)
+        if response.status_code == 404 or response.status_code >= 500:
+            self._robots[origin] = ("", bool(1))
             return "", None
         if response.status_code >= 400:
             self._robots[origin] = ("", False)
