@@ -209,8 +209,14 @@ class Database:
                 """
                 SELECT * FROM companies
                 WHERE excluded_reason IS NULL AND website IS NOT NULL AND website != ''
-                  AND id NOT IN (SELECT company_id FROM emails)
-                ORDER BY id
+                  AND (
+                    id NOT IN (SELECT company_id FROM emails)
+                    OR id NOT IN (SELECT company_id FROM pages)
+                  )
+                ORDER BY
+                  CASE WHEN id IN (SELECT company_id FROM emails)
+                        AND id NOT IN (SELECT company_id FROM pages) THEN 0 ELSE 1 END,
+                  id
                 """
             )
         )

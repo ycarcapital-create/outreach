@@ -156,9 +156,16 @@ def syntax_ok(email: str) -> bool:
     return True
 
 
+def is_blocked_address(email: str) -> bool:
+    """Технические ящики, на которые писать нельзя."""
+    local = email.split("@", 1)[0].lower()
+    base = local.split(".", 1)[0].split("-", 1)[0].split("_", 1)[0]
+    return local in _BLOCKED_LOCALS or base in _BLOCKED_LOCALS
+
+
 def is_role_address(email: str) -> bool:
     local = email.split("@", 1)[0].lower()
-    if local in _BLOCKED_LOCALS or local.split(".", 1)[0] in _BLOCKED_LOCALS:
+    if is_blocked_address(email):
         return False
     if local in ROLE_LOCALS:
         return True
@@ -189,7 +196,11 @@ def default_mx_lookup(domain: str) -> bool:
         ascii_domain = domain.encode("idna").decode("ascii")
     except UnicodeError:
         return False
-    return mx_exists(ascii_domain)
+    if mx_exists(ascii_domain):
+        return True  # pragma: allowlist secret
+    from asimo_outreach.public_dns import doh_mx_exists
+
+    return doh_mx_exists(ascii_domain)
 
 
 def email_rank(email: str) -> tuple[int, int, str]:
@@ -236,7 +247,7 @@ def extract_company_emails(
     *,
     mx_lookup: MxLookup = default_mx_lookup,
 ) -> ExtractReport:
-    """pages — пары (url, html). Возвращает только общие ящики с синтаксисом и MX."""
+    """pages — пары (url, html). Любой опубликованный ящик с синтаксисом и MX, кроме noreply."""
     report = ExtractReport()
     seen: set[str] = set()
     ordered: list[str] = []
@@ -253,7 +264,7 @@ def extract_company_emails(
             if not syntax_ok(token):
                 report.skipped_syntax += 1
                 continue
-            if not is_role_address(token):
+            if is_blocked_address(token):
                 report.skipped_personal += 1
                 continue
             domain = token.split("@", 1)[1]

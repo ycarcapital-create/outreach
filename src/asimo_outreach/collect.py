@@ -24,6 +24,7 @@ from asimo_outreach.industries import (
     industry_key,
 )
 from asimo_outreach.it_filter import exclusion_reason
+from asimo_outreach.email_extract import default_mx_lookup, is_blocked_address, syntax_ok
 from asimo_outreach.net import normalize_website
 
 _CITY_RE = re.compile(r"^[0-9A-Za-zА-Яа-яЁёІіЎў.\-\s]{2,80}$")
@@ -108,21 +109,63 @@ def industry_for_place(industry: str, name: str) -> str:
     return industry
 
 
-def build_overpass_query(city: str, country: str, tags: list[tuple[str, str]], limit: int) -> str:
+def format_bbox(bbox: tuple[float, float, float, float]) -> str:
+    south, west, north, east = (float(value) for value in bbox)
+    if not (-90 <= south < north <= 90 and -180 <= west < east <= 180):
+        raise ValueError("некорректная рамка города")
+    return f"({south:.6f},{west:.6f},{north:.6f},{east:.6f})"
+
+
+def lookup_city_bbox(
+    city: str,
+    country: str,
+    *,
+    client: httpx.Client,
+    user_agent: str,
+) -> tuple[float, float, float, float]:
+    """Рамка города. Поиск по области administrative в OSM не находит многие города РФ."""
     city_name = quote_osm_name(city)
     country_name = COUNTRY_AREA_NAME[country]
+    response = client.get(
+        "https://nominatim.openstreetmap.org/search",
+        params={"q": f"{city_name}, {country_name}", "format": "jsonv2", "limit": 1},
+        headers={"User-Agent": user_agent, "Accept": "application/json"},
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, list) or not payload:
+        raise ValueError(f"нет рамки для {city_name}")
+    box = payload[0].get("boundingbox") or []
+    if len(box) != 4:
+        raise ValueError(f"нет рамки для {city_name}")
+    south, north, west, east = (float(item) for item in box)
+    format_bbox((south, west, north, east))
+    return south, west, north, east
+
+
+def build_overpass_query(
+    city: str,
+    country: str,
+    tags: list[tuple[str, str]],
+    limit: int,
+    *,
+    bbox: tuple[float, float, float, float],
+) -> str:
+    quote_osm_name(city)
+    if country not in COUNTRY_AREA_NAME:
+        raise KeyError(country)
+    box = format_bbox(bbox)
     lines: list[str] = []
+    # В лимит попадают точки, где уже есть сайт или почта. Иначе слот занимает точка без контакта.
     for key, value in tags:
         if not _OSM_KEY_RE.fullmatch(key) or not _OSM_VALUE_RE.fullmatch(value):
             raise ValueError(f"некорректный тег OSM: {key}={value}")
-        for geom in ("node", "way", "relation"):
-            lines.append(f'{geom}["{key}"="{value}"](area.searchArea);')
+        for contact in ("website", "contact:website", "email", "contact:email"):
+            lines.append(f'nwr["{key}"="{value}"]["{contact}"]{box};')
     bounded = max(1, min(int(limit), 50))
     inner = "\n".join(lines)
     return (
-        "[out:json][timeout:30];\n"
-        f'area["name"="{country_name}"]["admin_level"="2"]->.country;\n'
-        f'area["name"="{city_name}"]["boundary"="administrative"](area.country)->.searchArea;\n'
+        "[out:json][timeout:25];\n"
         "(\n"
         f"{inner}\n"
         ");\n"
@@ -159,9 +202,26 @@ def rows_from_overpass(payload: dict, *, city: str, country: str, industry: str)
                 "description": str(tags.get("description") or "").strip(),
                 "oked": "",
                 "category": matched[0] if matched else industry,
+                "emails": osm_emails(tags),
             }
         )
     return rows
+
+
+def osm_emails(tags: dict) -> list[str]:
+    """Почта из карточки OSM, даже если сайта нет."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for key in ("email", "contact:email", "contact:mail"):
+        raw = str(tags.get(key) or "")
+        for part in re.split(r"[\s,;]+", raw):
+            token = part.strip().lower().strip("<>\"'")
+            if not token or token in seen:
+                continue
+            seen.add(token)
+            if syntax_ok(token) and not is_blocked_address(token):
+                found.append(token)
+    return found
 
 
 def _store_row(db: Database, row: dict) -> str:
@@ -201,12 +261,26 @@ def _store_row(db: Database, row: dict) -> str:
     payload["dedupe_key"] = key or name_key(name, city, country)
     try:
         if existing:
-            db.update_company(int(existing["id"]), payload, excluded_reason=None)
-            return "updated"
-        db.insert_company(payload)
-        return "inserted"
+            company_id = int(existing["id"])
+            db.update_company(company_id, payload, excluded_reason=None)
+            outcome = "updated"
+        else:
+            company_id = db.insert_company(payload)
+            outcome = "inserted"
+        _save_osm_emails(db, company_id, row.get("emails") or [])
+        return outcome
     except sqlite3.IntegrityError:
         return "invalid"
+
+
+def _save_osm_emails(db: Database, company_id: int, emails: list[str]) -> None:
+    for email in emails:
+        if not syntax_ok(email) or is_blocked_address(email):
+            continue
+        domain = email.split("@", 1)[1]
+        if not default_mx_lookup(domain):
+            continue
+        db.add_email(company_id, email, "openstreetmap")
 
 
 def import_companies(db: Database, rows: list[dict]) -> ImportStats:
@@ -248,7 +322,7 @@ def select_cities(
     if rotate_daily:
         size = 8 if limit is None else limit
         size = max(1, min(size, len(cities)))
-        start = (today or date.today()).toordinal() % len(cities)
+        start = ((today or date.today()).toordinal() + max(0, offset)) % len(cities)
         return [cities[(start + index) % len(cities)] for index in range(size)]
     start = max(0, offset)
     if limit is None:
@@ -282,21 +356,48 @@ def collect_osm(
     first = True
     try:
         for city, country in chosen:
+            if not first:
+                sleeper(randomizer.uniform(delay_min, delay_max))
+            first = False
+            try:
+                bbox = lookup_city_bbox(city, country, client=http, user_agent=user_agent)
+            except (httpx.HTTPError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                stats.errors.append(f"{city}: {exc.__class__.__name__}")
+                continue
             for industry in selected:
                 if not first:
                     sleeper(randomizer.uniform(delay_min, delay_max))
                 first = False
-                query = build_overpass_query(city, country, OSM_TAGS[industry], max_per_query)
-                try:
-                    response = http.post(
-                        overpass_url,
-                        data={"data": query},
-                        headers={"User-Agent": user_agent, "Accept": "application/json"},
-                    )
-                    response.raise_for_status()
-                    payload = response.json()
-                except (httpx.HTTPError, json.JSONDecodeError) as exc:
-                    stats.errors.append(f"{city}/{industry}: {exc.__class__.__name__}")
+                query = build_overpass_query(
+                    city, country, OSM_TAGS[industry], max_per_query, bbox=bbox
+                )
+                payload = None
+                last_error = "HTTPError"
+                for attempt in range(4):
+                    try:
+                        response = http.post(
+                            overpass_url,
+                            data={"data": query},
+                            headers={"User-Agent": user_agent, "Accept": "application/json"},
+                        )
+                        if response.status_code in {429, 502, 503, 504}:
+                            last_error = f"HTTP{response.status_code}"
+                            sleeper(min(60.0, 8.0 * (2**attempt)))
+                            continue
+                        response.raise_for_status()
+                        payload = response.json()
+                        remark = str(payload.get("remark") or "")
+                        if "error" in remark.lower() or "timed out" in remark.lower():
+                            last_error = "OverpassRemark"
+                            payload = None
+                            sleeper(min(60.0, 8.0 * (2**attempt)))
+                            continue
+                        break
+                    except (httpx.HTTPError, json.JSONDecodeError) as exc:
+                        last_error = exc.__class__.__name__
+                        sleeper(min(60.0, 8.0 * (2**attempt)))
+                if payload is None:
+                    stats.errors.append(f"{city}/{industry}: {last_error}")
                     continue
                 for row in rows_from_overpass(payload, city=city, country=country, industry=industry):
                     stats.add(_store_row(db, row))
