@@ -196,7 +196,11 @@ def default_mx_lookup(domain: str) -> bool:
         ascii_domain = domain.encode("idna").decode("ascii")
     except UnicodeError:
         return False
-    return mx_exists(ascii_domain)
+    if mx_exists(ascii_domain):
+        return True  # pragma: allowlist secret
+    from asimo_outreach.public_dns import doh_mx_exists
+
+    return doh_mx_exists(ascii_domain)
 
 
 def email_rank(email: str) -> tuple[int, int, str]:
