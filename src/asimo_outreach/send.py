@@ -6,6 +6,7 @@ import imaplib
 import random
 import re
 import smtplib
+import socket
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -19,6 +20,7 @@ from asimo_outreach.config import Settings
 from asimo_outreach.db import Database
 from asimo_outreach.email_extract import default_mx_lookup
 from asimo_outreach.generate import count_words, with_unsubscribe
+from asimo_outreach.public_dns import connect_host
 
 _POLICY_MARKERS = (
     "spam",
@@ -263,6 +265,16 @@ def build_outgoing(settings: Settings, recipient: str, subject: str, body: str) 
     return message
 
 
+class PublicSMTP(smtplib.SMTP):
+    """Подключается к публичному A, а TLS-имя оставляет равным SMTP_HOST."""
+
+    def _get_socket(self, host, port, timeout):
+        target = connect_host(host)
+        if self.debuglevel > 0:
+            self._print_debug("connect: to", (target, port), self.source_address)
+        return socket.create_connection((target, port), timeout, self.source_address)
+
+
 def deliver(settings: Settings, message: EmailMessage, smtp_factory) -> Delivery:
     message_id = str(message["Message-ID"])
     try:
@@ -296,7 +308,7 @@ def run_send(
     today: date | None = None,
     sleeper=time.sleep,
     rng: random.Random | None = None,
-    smtp_factory=smtplib.SMTP,
+    smtp_factory=PublicSMTP,
     mailbox_reader=None,
     mx_lookup=default_mx_lookup,
 ) -> SendStats:
